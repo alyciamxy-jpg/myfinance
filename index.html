@@ -1,126 +1,361 @@
-const KEY='myfinance_local_v1';
-const defaultState={transactions:[],accounts:[{id:'cash',name:'Cash',opening:0},{id:'maybank',name:'Maybank',opening:0},{id:'tng',name:"Touch 'n Go eWallet",opening:0}],overallBudget:0,categoryBudgets:[],settings:{name:'MyFinance',currency:'RM'}};
-let state=load();
-let activeFilter='All';
-let pendingReceipt=null;
+const RECEIPT_RULES = [
+  { category: 'Petrol', label: 'Petrol', weight: 6, patterns: [/\b(petronas|shell|petron|caltex|bhp|ron\s*95|ron\s*97|diesel|fuel|minyak|油站|添油|汽油)\b/i] },
+  { category: 'Transportation', label: 'Toll / Transit', weight: 5, patterns: [/\b(touch\s*'?n\s*go|tng|plus|lrt|mrt|ktmb|komuter|erl|grab|airasia\s*ride|indrive|parking|tol|lebuhraya|过路费|停车|电召)\b/i] },
+  { category: 'Groceries', label: 'Groceries', weight: 4, patterns: [/\b(aeon|lotus'?s|tesco|jaya\s*grocer|village\s*grocer|cold\s*storage|hero\s*market|99\s*speed\s*mart|speedmart|kk\s*super\s*mart|nsk|giant|econsave|mydin|pasar|grocery|supermarket|hypermarket|pasaraya|超市|杂货)\b/i] },
+  { category: 'Medical', label: 'Pharmacy / Clinic', weight: 5, patterns: [/\b(guardian|watsons|caring|alpro|pharmacy|clinic|klinik|hospital|dental|pergigian|optical|optometry|medicine|ubat|药房|诊所|医院)\b/i] },
+  { category: 'Utilities', label: 'Utilities', weight: 5, patterns: [/\b(tnb|tenaga\s*nasional|syabas|air\s*selangor|pba|indah\s*water|iwk|elektrik|bil\s*air|water\s*bill|electric|utility|utilities|水费|电费)\b/i] },
+  { category: 'Internet & Phone', label: 'Telco / Internet', weight: 5, patterns: [/\b(unifi|maxis|celcom|digi|u\s*mobile|yes\s*5g|time\s*internet|broadband|fibre|prepaid|postpaid|reload|topup|话费|宽频)\b/i] },
+  { category: 'Food & Dining', label: 'Dining / Drink', weight: 3, patterns: [/\b(kopi|kopitiam|cafe|coffee|bakery|restaurant|restoran|mcd|mcdonald'?s|kfc|starbucks|zus|tea\s*live|chicha|familymart|cu\s*mart|nasi|mee|ramen|sushi|dim\s*sum|ayatakat?|teh|hijau|green\s*tea|drink|beverage|snack|烧腊|茶室|餐厅|咖啡)\b/i] },
+  { category: 'Personal Care', label: 'Personal Care', weight: 3, patterns: [/\b(salon|hair|barber|spa|facial|massage|skincare|cosmetic|manicure|nails|美发|美容|按摩)\b/i] },
+  { category: 'Shopping', label: 'Shopping', weight: 2, patterns: [/\b(uniqlo|muji|padini|shopee|lazada|ikea|mr\.?\s*diy|diy|mall|boutique|apparel|shoes|bag|百货|购物)\b/i] },
+  { category: 'Entertainment', label: 'Entertainment', weight: 3, patterns: [/\b(gsc|tgv|cinema|wayang|karaoke|arcade|ticket|concert|bowling|主题乐园|电影)\b/i] },
+  { category: 'Travel', label: 'Travel / Hotel', weight: 3, patterns: [/\b(hotel|resort|motel|agoda|booking|airbnb|mas|airasia|batik\s*air|firefly|flight|boarding|酒店|机票|民宿)\b/i] },
+  { category: 'Education', label: 'Education / Books', weight: 3, patterns: [/\b(popular|mph|kinokuniya|book|bookstore|tuition|college|university|school|course|yuran|书店|学费)\b/i] },
+  { category: 'Insurance', label: 'Insurance', weight: 4, patterns: [/\b(insurance|takaful|prudential|aia|allianz|great\s*eastern|zurich|etiqa|insurans|保险)\b/i] },
+  { category: 'Subscriptions', label: 'Subscription', weight: 3, patterns: [/\b(netflix|spotify|youtube|apple\.com|icloud|google\s*one|adobe|chatgpt|claude|subscription|订阅)\b/i] },
+  { category: 'Rent', label: 'Rent', weight: 4, patterns: [/\b(rent|rental|sewa|tenancy|landlord|房租|租金)\b/i] },
+  { category: 'Family', label: 'Family', weight: 2, patterns: [/\b(childcare|kindergarten|tadika|taska|diaper|baby|allowance|家用|托儿)\b/i] }
+];
 
-function load(){try{return {...defaultState,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){return structuredClone(defaultState)}}
-function save(){localStorage.setItem(KEY,JSON.stringify(state));render()}
-function fmt(n){return (state.settings.currency||'RM')+' '+Number(n||0).toLocaleString('en-MY',{minimumFractionDigits:2,maximumFractionDigits:2})}
-function monthKey(d){return String(d||'').slice(0,7)}
-function thisMonth(){return new Date().toISOString().slice(0,7)}
-function sum(list,type){return list.filter(t=>!type||t.type===type).reduce((a,t)=>a+Math.round(Number(t.amount)*100),0)/100}
-function accountBalance(a){return Number(a.opening||0)+sum(state.transactions.filter(t=>t.accountId===a.id),'Income')-sum(state.transactions.filter(t=>t.accountId===a.id),'Expense')}
-function toast(s){let el=document.getElementById('toast');el.textContent=s;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2400)}
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function go(id){document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('active',b.dataset.tab===id));if(id==='add')resetForm();render()}
+const KNOWN_MERCHANTS = [
+  { name: '99 Speedmart', rx: /\b99\s*speed\s*mart|speedmart|99einvoice\b/i, defaultCategory: 'Groceries', label: 'Convenience Mart' },
+  { name: 'KK Super Mart', rx: /\bkk\s*super\s*mart|kk\s*mart\b/i, defaultCategory: 'Groceries', label: 'Convenience Mart' },
+  { name: 'AEON', rx: /\baeon\b/i, defaultCategory: 'Groceries', label: 'Groceries' },
+  { name: "Lotus's", rx: /\blotus'?s|tesco\b/i, defaultCategory: 'Groceries', label: 'Groceries' },
+  { name: 'Shell', rx: /\bshell\b/i, defaultCategory: 'Petrol', label: 'Petrol' },
+  { name: 'Petronas', rx: /\bpetronas\b/i, defaultCategory: 'Petrol', label: 'Petrol' },
+  { name: 'Guardian', rx: /\bguardian\b/i, defaultCategory: 'Medical', label: 'Pharmacy' },
+  { name: 'Watsons', rx: /\bwatsons\b/i, defaultCategory: 'Medical', label: 'Pharmacy' }
+];
 
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>go(b.dataset.tab));
-document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));
+const AI_OPT_KEY = 'myfinance_ai_fallback_v1';
+let lastReceiptFile = null;
+let receiptRotation = 0;
 
-function fillOptions(){
-  let cat=document.getElementById('category'),acc=document.getElementById('account');
-  let typ=document.getElementById('type').value;
-  let cats=typ==='Income'
-    ?['Salary','Business income','Investment','Gift','Refund','Other income']
-    :['Food & Dining','Groceries','Transportation','Petrol','Shopping','Utilities','Internet & Phone','Rent','Insurance','Medical','Education','Entertainment','Travel','Family','Personal Care','Subscriptions','Others'];
-  cat.innerHTML=cats.map(x=>`<option>${x}</option>`).join('');
-  acc.innerHTML=state.accounts.map(a=>`<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
+function normalizeOcrText(text){
+  return String(text || '')
+    .replace(/\b99\s*[s5]peed\s*[mn]art\b/gi, '99 SPEED MART')
+    .replace(/\bayatakat?\b/gi, 'AYATAKA')
+    .replace(/\bnet\s*t[o0]tal\b/gi, 'NET TOTAL')
+    .replace(/\bdu[il]tnow\b/gi, 'DUITNOW');
 }
-document.getElementById('type').onchange=fillOptions;
 
-function resetForm(){
-  document.getElementById('txForm').reset();
-  document.getElementById('editId').value='';
-  document.getElementById('date').value=new Date().toISOString().slice(0,10);
-  document.getElementById('formTitle').textContent='Add transaction';
-  fillOptions();
+function detectMerchant(text){
+  const norm = normalizeOcrText(text);
+  for (const m of KNOWN_MERCHANTS) {
+    if (m.rx.test(norm)) return m;
+  }
+  return null;
 }
-document.getElementById('cancelEdit').onclick=()=>go('transactions');
 
-document.getElementById('txForm').onsubmit=e=>{
-  e.preventDefault();
-  let id=document.getElementById('editId').value;
-  let t={
-    id:id||crypto.randomUUID(),
-    type:document.getElementById('type').value,
-    description:document.getElementById('description').value.trim(),
-    amount:Math.round(Number(document.getElementById('amount').value)*100)/100,
-    date:document.getElementById('date').value,
-    category:document.getElementById('category').value,
-    accountId:document.getElementById('account').value,
-    notes:document.getElementById('notes').value.trim()
+function scoreCategory(text, itemsText = ''){
+  const combined = `${normalizeOcrText(text)}\n${itemsText}`;
+  const merchant = detectMerchant(combined);
+  const scores = new Map();
+
+  for (const rule of RECEIPT_RULES) {
+    let score = 0;
+    for (const rx of rule.patterns) {
+      const matches = combined.match(new RegExp(rx.source, rx.flags.includes('g') ? rx.flags : rx.flags + 'g'));
+      if (matches) score += matches.length * rule.weight;
+    }
+    if (score > 0) scores.set(rule.category, { score, label: rule.label });
+  }
+
+  // Convenience-mart drink/snack vs grocery rule
+  const isDrinkOrSnack = /\b(teh|kopi|coffee|tea|ayatak|air|mineral|milo|snack|bread|roti|ice\s*cream|biskut)\b/i.test(itemsText);
+  if (merchant && merchant.defaultCategory === 'Groceries') {
+    if (isDrinkOrSnack && !(scores.get('Groceries')?.score >= 8)) {
+      const prev = scores.get('Food & Dining')?.score || 0;
+      scores.set('Food & Dining', { score: prev + 4, label: 'Drink / Snack' });
+    } else {
+      const prev = scores.get('Groceries')?.score || 0;
+      scores.set('Groceries', { score: prev + 3, label: merchant.label });
+    }
+  }
+
+  const ranked = [...scores.entries()].sort((a, b) => b[1].score - a[1].score);
+  if (!ranked.length) return { category: 'Others', label: 'Receipt', confidence: 'Low', merchant };
+  const [category, info] = ranked[0];
+  const confidence = info.score >= 6 ? 'High' : info.score >= 3 ? 'Medium' : 'Low';
+  return { category, label: info.label, confidence, merchant };
+}
+
+function guessCategory(text){ return scoreCategory(text).category; }
+
+function isNoiseLine(line){
+  const s = line.trim();
+  if (!s || s.length < 2) return true;
+  if (/^(tax\s*invoice|invoice|receipt|resit|official\s*receipt|cash\s*bill|copy|duplicate|thank\s*you|terima\s*kasih|visit\s*the\s*url|e-?invoice|https?:\/\/|www\.)/i.test(s)) return true;
+  if (/\b(ssm|roc|rob|sst|gst|reg\.?\s*no|tin|tel|fax|invoice\s*no|cashier|table|pax|terminal|auth|batch|duitnow|change|rounding\s*adjustment|sub\s*total)\b/i.test(s)) return true;
+  if (/^\+?\d[\d\s\-()]{6,}$/.test(s)) return true;
+  if (/^\d{1,2}[:.]\d{2}\s*(am|pm)?$/i.test(s)) return true;
+  if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(s)) return true;
+  if (/^(jalan|jln|tmn|taman|bandar|sdn\s*bhd|bhd|lot|no\.?\s*\d)\b/i.test(s)) return true;
+  return false;
+}
+
+function extractLineItems(lines){
+  return lines
+    .filter(l => !isNoiseLine(l))
+    .map(l => l.replace(/^\d{3,6}\s+/, '').replace(/\s*rm\s*\d+(?:\.\d{1,2})?\s*$/i, '').replace(/\s+\d+\.\d{2}\s*$/, '').trim())
+    .filter(l => /[a-zA-Z\u4e00-\u9fff]{3,}/.test(l) && !/(net\s*total|grand\s*total|total|cash|qr)/i.test(l));
+}
+
+function parseReceiptDate(text){
+  const src = String(text || '');
+  const iso = src.match(/\b(20\d{2})[\/\-](0?[1-9]|1[0-2])[\/\-](0?[1-9]|[12]\d|3[01])\b/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2,'0')}-${iso[3].padStart(2,'0')}`;
+  const dmy = src.match(/\b(0?[1-9]|[12]\d|3[01])[\/\-](0?[1-9]|1[0-2])[\/\-](20\d{2}|\d{2})\b/);
+  if (dmy) {
+    const year = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+    return `${year}-${dmy[2].padStart(2,'0')}-${dmy[1].padStart(2,'0')}`;
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+function parseReceiptAmount(text){
+  const lines = normalizeOcrText(text).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const numRx = /(?:rm\s*)?(\d{1,5}(?:,\d{3})*\.\d{2})/gi;
+  const isChangeOrSub = l => /(sub\s*total|subtotal|change|balance|sst|gst|tax)/i.test(l) && !/(net\s*total|grand\s*total|total\s*due)/i.test(l);
+
+  const priority = lines.filter(l => /(net\s*total|grand\s*total|total\s*payable|final\s*total|amount\s*due|duitnow\s*qr|\btotal\b)/i.test(l) && !isChangeOrSub(l));
+  for (const line of priority.reverse()) {
+    const vals = [...line.matchAll(numRx)].map(m => Number(m[1].replace(/,/g, ''))).filter(n => n > 0 && n < 100000);
+    if (vals.length) return Math.max(...vals);
+  }
+
+  const fallback = lines.filter(l => !isChangeOrSub(l));
+  const nums = fallback.flatMap(l => [...l.matchAll(numRx)].map(m => Number(m[1].replace(/,/g, '')))).filter(n => n > 0 && n < 100000);
+  return nums.length ? Math.max(...nums) : 0;
+}
+
+function parseReceipt(text){
+  const norm = normalizeOcrText(text);
+  const lines = norm.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const items = extractLineItems(lines);
+  const meta = scoreCategory(norm, items.slice(0, 3).join(' '));
+  const amount = parseReceiptAmount(norm);
+  const date = parseReceiptDate(norm);
+
+  const merchantName = meta.merchant?.name || '';
+  const topItem = items[0] || '';
+  let description = 'Receipt expense';
+  if (merchantName && topItem) description = `${merchantName} — ${topItem}`;
+  else if (merchantName) description = `${merchantName} — ${meta.label}`;
+  else if (topItem) description = topItem;
+
+  return {
+    type: 'Expense',
+    description: description.replace(/\s+/g, ' ').slice(0, 60),
+    amount,
+    date,
+    category: meta.category,
+    confidence: amount > 0 ? meta.confidence : 'Low',
+    accountId: state.accounts[0]?.id || 'cash',
+    notes: items.length ? `Items: ${items.slice(0, 5).join(', ')}` : 'Scanned from receipt'
   };
-  if(!t.description||!t.date||!Number.isFinite(t.amount)||t.amount<=0){toast('Please check the transaction details');return}
-  if(id){state.transactions=state.transactions.map(x=>x.id===id?t:x)}else state.transactions.push(t);
-  save();toast('Transaction saved');go('transactions');
+}
+
+async function preprocessReceiptCanvas(file, rotationDeg = 0){
+  const bitmap = await createImageBitmap(file);
+  const swap = Math.abs(rotationDeg % 180) === 90;
+  const srcW = swap ? bitmap.height : bitmap.width;
+  const srcH = swap ? bitmap.width : bitmap.height;
+  const maxW = 1600;
+  const scale = Math.min(1, maxW / srcW);
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate((rotationDeg * Math.PI) / 180);
+  if (swap) ctx.drawImage(bitmap, -h * scale / 2, -w * scale / 2, h * scale, w * scale);
+  else ctx.drawImage(bitmap, -w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  // Auto-crop slight outer border (5%) to reduce table/hand noise
+  const cropX = Math.round(w * 0.05), cropY = Math.round(h * 0.05);
+  const cropW = Math.max(1, w - cropX * 2), cropH = Math.max(1, h - cropY * 2);
+  const img = ctx.getImageData(cropX, cropY, cropW, cropH);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  const gray = new Uint8Array(cropW * cropH);
+
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    gray[p] = g;
+    hist[g]++;
+  }
+
+  // Otsu threshold for crisp thermal text
+  const total = gray.length;
+  let sumAll = 0;
+  for (let t = 0; t < 256; t++) sumAll += t * hist[t];
+  let sumB = 0, wB = 0, maxVar = 0, thresh = 150;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t];
+    if (!wB) continue;
+    const wF = total - wB;
+    if (!wF) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sumAll - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxVar) { maxVar = between; thresh = t; }
+  }
+
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const v = gray[p] > thresh ? 255 : 0;
+    d[i] = d[i + 1] = d[i + 2] = v;
+  }
+
+  const out = document.createElement('canvas');
+  out.width = cropW;
+  out.height = cropH;
+  out.getContext('2d').putImageData(img, 0, 0);
+  bitmap.close?.();
+  return out;
+}
+
+const scanBtn = document.getElementById('scanReceiptBtn');
+const receiptInput = document.getElementById('receiptInput');
+const modal = document.getElementById('receiptModal');
+const previewEl = document.getElementById('receiptPreview');
+const actionsEl = modal.querySelector('.actions');
+
+// Inject extra retry/AI helper buttons once without changing existing IDs
+if (!document.getElementById('receiptTools')) {
+  const tools = document.createElement('div');
+  tools.id = 'receiptTools';
+  tools.className = 'actions';
+  tools.style.marginTop = '8px';
+  tools.innerHTML =
+    '<button class="smallbtn" type="button" id="rotateReceipt">↻ Rotate 90° & rescan</button>' +
+    '<button class="smallbtn" type="button" id="copyOcrAi">Copy OCR for AI</button>' +
+    '<button class="smallbtn" type="button" id="aiFallbackBtn">Optional AI check</button>';
+  actionsEl.parentNode.insertBefore(tools, actionsEl);
+}
+
+function renderReceiptModal(){
+  if (!pendingReceipt) return;
+  previewEl.innerHTML =
+    `<div><b>Purpose:</b> ${esc(pendingReceipt.description)}</div>` +
+    `<div><b>Amount:</b> ${esc(fmt(pendingReceipt.amount))}</div>` +
+    `<div><b>Category:</b> ${esc(pendingReceipt.category)} <span class="subtle">(${esc(pendingReceipt.confidence)} confidence)</span></div>` +
+    `<div><b>Date:</b> ${esc(pendingReceipt.date)}</div>` +
+    (pendingReceipt.amount <= 0 ? '<div class="note" style="margin:8px 0 0">OCR could not read a clear total. Try <b>Rotate 90° & rescan</b>, crop closer, or tap <b>Edit first</b>.</div>' : '');
+  document.getElementById('receiptRaw').textContent = pendingReceipt.rawText || '';
+  modal.style.display = 'flex';
+}
+
+async function runReceiptOcr(file, rotationDeg = 0){
+  if (typeof Tesseract === 'undefined') { toast('OCR library still loading, try again'); return; }
+  toast(`Scanning receipt (${rotationDeg}°)...`);
+  try {
+    const cleaned = await preprocessReceiptCanvas(file, rotationDeg);
+    const { data } = await Tesseract.recognize(cleaned, 'eng');
+    const rawText = data.text || '';
+    pendingReceipt = { ...parseReceipt(rawText), rawText };
+    renderReceiptModal();
+  } catch (err) {
+    toast('Could not read receipt clearly');
+  }
+}
+
+scanBtn.onclick = () => receiptInput.click();
+receiptInput.onchange = async e => {
+  const file = e.target.files?.[0];
+  receiptInput.value = '';
+  if (!file) return;
+  lastReceiptFile = file;
+  receiptRotation = 0;
+  await runReceiptOcr(file, 0);
 };
 
-function editTx(id){
-  let t=state.transactions.find(x=>x.id===id);if(!t)return;
+document.getElementById('rotateReceipt').onclick = async () => {
+  if (!lastReceiptFile) { toast('Pick a receipt image first'); return; }
+  receiptRotation = (receiptRotation + 90) % 360;
+  await runReceiptOcr(lastReceiptFile, receiptRotation);
+};
+
+document.getElementById('copyOcrAi').onclick = async () => {
+  const txt = pendingReceipt?.rawText || '';
+  if (!txt) return;
+  const promptTxt = `Extract JSON {description, amount, category, date} for this Malaysian receipt. Categories: Food & Dining, Groceries, Transportation, Petrol, Shopping, Utilities, Internet & Phone, Rent, Insurance, Medical, Education, Entertainment, Travel, Family, Personal Care, Subscriptions, Others.\n\nOCR:\n${txt}`;
+  try { await navigator.clipboard.writeText(promptTxt); toast('Copied OCR + AI prompt'); }
+  catch { toast('Copy failed — open View scanned text'); }
+};
+
+document.getElementById('aiFallbackBtn').onclick = async () => {
+  if (!pendingReceipt?.rawText) return;
+  let cfg = {};
+  try { cfg = JSON.parse(localStorage.getItem(AI_OPT_KEY) || '{}'); } catch {}
+  if (!cfg.endpoint || !cfg.apiKey) {
+    const endpoint = prompt('Optional AI endpoint URL (leave blank to cancel):', cfg.endpoint || '');
+    if (!endpoint?.trim()) return;
+    const apiKey = prompt('Your API key (stored locally on this device only):', cfg.apiKey || '');
+    if (!apiKey?.trim()) return;
+    cfg = { endpoint: endpoint.trim(), apiKey: apiKey.trim(), model: cfg.model || 'gpt-4o-mini' };
+    localStorage.setItem(AI_OPT_KEY, JSON.stringify(cfg));
+  }
+  toast('Checking with AI...');
+  try {
+    const res = await fetch(cfg.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cfg.apiKey}` },
+      body: JSON.stringify({
+        model: cfg.model || 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: 'Return strict JSON only: {"description":"","amount":0,"category":"Others","date":"YYYY-MM-DD"}' },
+          { role: 'user', content: pendingReceipt.rawText }
+        ]
+      })
+    });
+    const json = await res.json();
+    const content = json?.choices?.[0]?.message?.content || '';
+    const parsed = JSON.parse(content.replace(/```json|```/g, '').trim());
+    pendingReceipt = {
+      ...pendingReceipt,
+      description: String(parsed.description || pendingReceipt.description).slice(0, 60),
+      amount: Number(parsed.amount) || pendingReceipt.amount,
+      category: parsed.category || pendingReceipt.category,
+      date: parsed.date || pendingReceipt.date,
+      confidence: 'AI'
+    };
+    renderReceiptModal();
+    toast('AI suggestion applied');
+  } catch {
+    toast('AI check failed — review manually');
+  }
+};
+
+document.getElementById('approveReceipt').onclick = () => {
+  if (!pendingReceipt || pendingReceipt.amount <= 0) { toast('Amount not detected — use Edit first'); return; }
+  const { confidence, rawText, ...tx } = pendingReceipt;
+  state.transactions.push({ id: crypto.randomUUID(), ...tx });
+  save(); modal.style.display = 'none'; pendingReceipt = null; toast('Transaction approved & saved'); go('transactions');
+};
+
+document.getElementById('editReceipt').onclick = () => {
+  if (!pendingReceipt) return;
   go('add');
-  document.getElementById('editId').value=t.id;
-  document.getElementById('formTitle').textContent='Edit transaction';
-  document.getElementById('type').value=t.type;
+  document.getElementById('type').value = pendingReceipt.type;
   fillOptions();
-  document.getElementById('description').value=t.description;
-  document.getElementById('amount').value=t.amount;
-  document.getElementById('date').value=t.date;
-  document.getElementById('category').value=t.category;
-  document.getElementById('account').value=t.accountId;
-  document.getElementById('notes').value=t.notes||'';
-}
+  document.getElementById('description').value = pendingReceipt.description;
+  document.getElementById('amount').value = pendingReceipt.amount || '';
+  document.getElementById('date').value = pendingReceipt.date;
+  document.getElementById('category').value = pendingReceipt.category;
+  document.getElementById('account').value = pendingReceipt.accountId;
+  document.getElementById('notes').value = pendingReceipt.notes;
+  modal.style.display = 'none'; pendingReceipt = null;
+};
 
-function txRow(t){
-  let acc=state.accounts.find(a=>a.id===t.accountId);
-  return `<div class="row"><div class="txleft"><div class="txicon">${t.type==='Income'?'↗':'↘'}</div><div style="min-width:0"><div class="txname">${esc(t.description)}</div><div class="txmeta">${esc(t.date)} · ${esc(t.category)} · ${esc(acc?.name||'Account')}</div></div></div><div style="text-align:right"><div class="amount ${t.type==='Income'?'green':'red'}">${t.type==='Income'?'+':'−'}${fmt(t.amount)}</div><div class="actions" style="justify-content:flex-end;margin:4px 0 0"><button class="smallbtn" onclick="editTx('${t.id}')">Edit</button><button class="smallbtn" onclick="deleteTx('${t.id}')">Delete</button></div></div></div>`;
-}
-
-function deleteTx(id){
-  if(confirm('Delete this transaction?')){state.transactions=state.transactions.filter(t=>t.id!==id);save();toast('Transaction deleted')}
-}
-
-function render(){
-  let m=state.transactions.filter(t=>monthKey(t.date)===thisMonth()),inc=sum(m,'Income'),exp=sum(m,'Expense'),allInc=sum(state.transactions,'Income'),allExp=sum(state.transactions,'Expense');
-  let bal=state.accounts.reduce((s,a)=>s+accountBalance(a),0);
-  document.getElementById('totalBalance').textContent=fmt(bal);
-  document.getElementById('heroIncome').textContent=fmt(inc);
-  document.getElementById('heroExpense').textContent=fmt(exp);
-  document.getElementById('statIncome').textContent=fmt(allInc);
-  document.getElementById('statExpense').textContent=fmt(allExp);
-  document.getElementById('statNet').textContent=fmt(allInc-allExp);
-  document.getElementById('statCount').textContent=state.transactions.length;
-
-  let recent=state.transactions.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,5);
-  document.getElementById('recent').innerHTML=recent.length
-    ?recent.map(t=>`<div class="row"><div class="txleft"><div class="txicon">${t.type==='Income'?'↗':'↘'}</div><div><div class="txname">${esc(t.description)}</div><div class="txmeta">${esc(t.date)} · ${esc(t.category)}</div></div></div><div class="amount ${t.type==='Income'?'green':'red'}">${t.type==='Income'?'+':'−'}${fmt(t.amount)}</div></div>`).join('')
-    :'<div class="empty"><b>No transactions yet</b>Add your first income or expense.</div>';
-
-  let cats={};m.filter(t=>t.type==='Expense').forEach(t=>cats[t.category]=(cats[t.category]||0)+Number(t.amount));
-  let entries=Object.entries(cats).sort((a,b)=>b[1]-a[1]);
-  document.getElementById('categorySummary').innerHTML=entries.length
-    ?entries.map(([k,v])=>`<div class="subtle">${esc(k)} <b style="float:right;color:var(--ink)">${fmt(v)}</b></div><div class="bar"><i style="width:${Math.min(100,v/Math.max(exp,1)*100)}%"></i></div>`).join('')
-    :'<div class="empty">No expenses this month.</div>';
-
-  let filtered=state.transactions.filter(t=>(activeFilter==='All'||t.type===activeFilter)&&(`${t.description} ${t.category}`).toLowerCase().includes((document.getElementById('searchTx')?.value||'').toLowerCase())).sort((a,b)=>b.date.localeCompare(a.date));
-  document.getElementById('txList').innerHTML=filtered.length?filtered.map(txRow).join(''):'<div class="empty"><b>No transactions found</b>Your records will appear here.</div>';
-
-  document.getElementById('accountList').innerHTML=state.accounts.map(a=>`<div class="row"><div class="txleft"><div class="txicon">▣</div><div><div class="txname">${esc(a.name)}</div><div class="txmeta">Opening balance ${fmt(a.opening)}</div></div></div><div style="text-align:right"><b>${fmt(accountBalance(a))}</b><div><button class="smallbtn" onclick="renameAccount('${a.id}')">Edit</button></div></div></div>`).join('');
-
-  document.getElementById('overallBudget').value=state.overallBudget||'';
-  let spent=exp,remaining=Number(state.overallBudget||0)-spent;
-  let budgetHtml=state.overallBudget?`<div class="row"><b>Overall budget</b><b>${fmt(state.overallBudget)}</b></div><div class="bar"><i style="width:${Math.min(100,spent/state.overallBudget*100)}%"></i></div><div class="subtle">${fmt(spent)} spent · ${fmt(remaining)} remaining</div>`:'<div class="empty">Set a monthly budget to start tracking.</div>';
-  document.getElementById('budgetList').innerHTML=budgetHtml+(state.categoryBudgets||[]).map(b=>`<div class="row"><span>${esc(b.name)}</span><b>${fmt(b.amount)}</b></div>`).join('');
-
-  document.getElementById('reportSummary').innerHTML=`<div class="row"><span>All-time income</span><b class="green">${fmt(allInc)}</b></div><div class="row"><span>All-time expenses</span><b class="red">${fmt(allExp)}</b></div><div class="row"><span>Net cash flow</span><b>${fmt(allInc-allExp)}</b></div><div class="row"><span>Current account balance</span><b>${fmt(bal)}</b></div>`;
-  document.getElementById('displayName').value=state.settings.name||'MyFinance';
-}
-
-document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{activeFilter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));render()});
-document.getElementById('searchTx').oninput=render;
-document.getElementById('addAccount').onclick=()=>{let name=prompt('Account name (e.g. CIMB or Savings):');if(!name?.trim())return;let opening=Number(prompt('Opening balance in RM','0')||0);if(!Number.isFinite(opening))return;state.accounts.push({id:crypto.randomUUID(),name:name.trim(),opening:Math.round(opening*100)/100});save();toast('Account added')};
-function renameAccount(id){let a=state.accounts.find(x=>x.id===id);let name=prompt('Account name',a.name);if(name?.trim()){a.name=name.trim();save()}}
-document.getElementById('saveBudget').onclick=()=>{let v=Number(document.getElementById('overallBudget').value);if(v<0||!Number.isFinite(v)){toast('Enter a valid budget');return}state.overallBudget=Math.round(v*100)/100;save();toast('Budget saved')};
-document.getElementById('addCatBudget').onclick=()=>{let name=prompt('Category name');if(!name?.trim())return;let amount=Number(prompt('Monthly budget (RM)','0')||0);if(amount>0){state.categoryBudgets.push({name:name.trim(),amount});save()}};
-document.getElementById('saveSettings').onclick=()=>{state.settings.name=document.getElementById('displayName').value.trim()||'MyFinance';save();toast('Settings saved')};
-function download(name,content,type){let a=document.createElement('a'),url=URL.createObjectURL(new Blob([content],{type}));a.href=url;a.download=name;a.click
+document.getElementById('rejectReceipt').onclick = () => {
+  modal.style.display = 'none'; pendingReceipt = null; toast('Receipt discarded');
+};
